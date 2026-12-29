@@ -1,0 +1,152 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Wheel Matrix</title>
+<meta name="claude:search" content="A wheel visualizer: add a car photo and a wheel photo, place the wheels on the car, adjust size, offset, camber and ride height, then save the picture. Matrix green interface.">
+<link href="https://fonts.googleapis.com/css2?family=Share+Tech+Mono&display=swap" rel="stylesheet">
+<style>
+:root{box-sizing:border-box;--g:#00ff66;--dim:#0b7a39;--bg:#000;--panel:#021207;color-scheme:dark;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}
+*{box-sizing:inherit}
+body{margin:0;background:var(--bg);color:var(--g);font:16px 'Share Tech Mono',ui-monospace,monospace}
+main{max-width:640px;margin:auto;padding:12px}
+h1{font-size:26px;margin:4px 0 10px;text-shadow:0 0 12px var(--g)}
+canvas{display:block;width:100%;border:1px solid var(--dim);background:var(--panel)}
+#stage{touch-action:none;-webkit-user-select:none;user-select:none;-webkit-touch-callout:none;box-shadow:0 0 18px #00ff6640}
+.row{display:flex;gap:8px;margin:8px 0;flex-wrap:wrap}
+button,.file{flex:1;min-height:44px;background:var(--panel);color:var(--g);border:1px solid var(--g);font:inherit;padding:10px;text-align:center;cursor:pointer}
+button[aria-pressed=true],#save{background:var(--g);color:#000}
+.file input{position:absolute;opacity:0;width:1px}
+.file:focus-within,button:focus-visible{outline:2px solid #fff}
+fieldset{border:1px solid var(--dim);margin:10px 0;padding:8px 10px}
+label.s{display:block;margin:6px 0}
+input[type=range]{width:100%;accent-color:var(--g);height:30px}
+p{margin:6px 0;line-height:1.4}
+#crop{max-width:260px;margin:auto;touch-action:none}
+#result{width:100%;margin-top:8px}
+</style></head><body><main>
+<h1>Wheel Matrix</h1>
+<div class="row">
+<label class="file">Add car photo<input id="carIn" type="file" accept="image/*"></label>
+<label class="file">Add wheel photo<input id="wheelIn" type="file" accept="image/*"></label>
+</div>
+<canvas id="stage" width="1200" height="800" aria-label="Preview"></canvas>
+<p id="msg">Add a side photo of your car, then drag each wheel into place.</p>
+<fieldset id="cropBox" hidden><legend>Trim the wheel photo</legend>
+<canvas id="crop" width="300" height="300"></canvas>
+<p>Tap the center of the wheel, then size the circle to its edge.</p>
+<label class="s">Circle size<input id="cr" type="range" min="10" max="75" value="48"></label>
+</fieldset>
+<div class="row"><button id="side" aria-pressed="true">Side view</button><button id="front" aria-pressed="false">Front or rear view</button></div>
+<div class="row"><button id="w0" aria-pressed="true">Edit left wheel</button><button id="w1" aria-pressed="false">Edit right wheel</button></div>
+<div class="row"><button id="rs" aria-pressed="false">Resize by dragging: off</button><button id="sf" aria-pressed="true">Soft edges: on</button><button id="tb" aria-pressed="true">Tire: on</button></div>
+<fieldset><legend>Selected wheel</legend><div id="per"></div></fieldset>
+<fieldset><legend>Whole car</legend><div id="all"></div></fieldset>
+<div class="row"><button id="save">Save picture</button></div>
+<p id="saveMsg" role="status"></p>
+<img id="result" alt="Your finished picture" hidden>
+</main>
+<script>
+const $=id=>document.getElementById(id),cv=$('stage'),cc=$('crop'),c=cc.getContext('2d');
+let x=cv.getContext('2d'),resize=false,softOn=true,tyreOn=true,car=null,wheel=null,view='side',sel=0,crop={x:150,y:150};
+const W=[{x:.24,y:.68},{x:.76,y:.68}].map(p=>({...p,size:9,camber:0,poke:0,angle:100}));
+const G={drop:0,tyre:22,soft:6};
+function slider(host,obj,key,label,min,max,unit){
+ const l=document.createElement('label');l.className='s';
+ const t=document.createElement('span'),i=document.createElement('input');
+ Object.assign(i,{type:'range',min,max,step:key==='size'?.1:1});
+ const sync=()=>{const o=obj();i.value=o[key];t.textContent=label+': '+o[key]+unit};
+ i.oninput=()=>{obj()[key]=+i.value;sync();draw()};
+ l.append(t,i);$(host).append(l);sync();return sync;
+}
+const cur=()=>W[sel],g=()=>G;
+const syncs=[
+ slider('per',cur,'size','Wheel size',3,25,''),
+ slider('per',cur,'poke','Fitment, tucked to poke',-30,30,' mm'),
+ slider('per',cur,'camber','Camber',-15,5,'°'),
+ slider('per',cur,'angle','Width squash for angled shots',40,100,'%')];
+slider('all',g,'drop','Ride height drop',-20,60,'');
+slider('all',g,'tyre','Tire thickness',5,45,'%');
+slider('all',g,'soft','Edge softness',2,35,'%');
+$('rs').onclick=()=>{resize=!resize;$('rs').setAttribute('aria-pressed',resize);$('rs').textContent='Resize by dragging: '+(resize?'on':'off')};
+$('tb').onclick=()=>{tyreOn=!tyreOn;$('tb').setAttribute('aria-pressed',tyreOn);$('tb').textContent='Tire: '+(tyreOn?'on':'off');draw()};
+$('sf').onclick=()=>{softOn=!softOn;$('sf').setAttribute('aria-pressed',softOn);$('sf').textContent='Soft edges: '+(softOn?'on':'off');draw()};
+function load(input,done){input.onchange=()=>{const f=input.files[0];if(!f)return;const r=new FileReader();
+ r.onload=()=>{const im=new Image();im.onload=()=>done(im);im.onerror=()=>$('msg').textContent='That photo would not open. Try a JPEG or PNG.';im.src=r.result};r.readAsDataURL(f)}}
+load($('carIn'),im=>{car=im;const k=Math.min(1,1600/Math.max(im.width,im.height));cv.width=im.width*k;cv.height=im.height*k;draw()});
+load($('wheelIn'),im=>{wheel=im;crop={x:150,y:150};$('cropBox').hidden=false;drawCrop();draw()});
+function fit(){const k=Math.min(300/wheel.width,300/wheel.height);return{k,w:wheel.width*k,h:wheel.height*k,ox:(300-wheel.width*k)/2,oy:(300-wheel.height*k)/2}}
+function drawCrop(){const f=fit();c.clearRect(0,0,300,300);c.drawImage(wheel,f.ox,f.oy,f.w,f.h);c.strokeStyle='#00ff66';c.lineWidth=2;c.beginPath();c.arc(crop.x,crop.y,$('cr').value*3,0,7);c.stroke()}
+cc.onpointerdown=e=>{const b=cc.getBoundingClientRect();crop={x:(e.clientX-b.left)*300/b.width,y:(e.clientY-b.top)*300/b.height};drawCrop();draw()};
+$('cr').oninput=()=>{drawCrop();draw()};
+function face(r){
+ const o=document.createElement('canvas');o.width=o.height=Math.ceil(2*r);
+ const main=x;x=o.getContext('2d');x.translate(r,r);paint(r);
+ if(softOn){const m=x.createRadialGradient(0,0,r*(1-G.soft/100),0,0,r);m.addColorStop(0,'#000');m.addColorStop(1,'rgba(0,0,0,0)');x.globalCompositeOperation='destination-in';x.fillStyle=m;x.fillRect(-r,-r,o.width,o.height)}
+ x=main;x.drawImage(o,-r,-r);
+}
+function paint(r){
+ x.beginPath();x.arc(0,0,r,0,7);x.fillStyle='#0c0c0c';x.fill();
+ const rr=tyreOn?r/(1+G.tyre/100):r;
+ x.save();x.beginPath();x.arc(0,0,rr,0,7);x.clip();
+ if(wheel){const f=fit(),R=$('cr').value*3,s=rr/R;x.drawImage(wheel,(f.ox-crop.x)*s,(f.oy-crop.y)*s,f.w*s,f.h*s)}
+ else{x.strokeStyle='#00ff66';x.lineWidth=r*.08;for(let i=0;i<5;i++){x.rotate(1.2566);x.beginPath();x.moveTo(0,0);x.lineTo(0,-rr);x.stroke()}}
+ x.restore();
+ if(!tyreOn)return;
+ const t=r-rr,ring=(rad,width,color)=>{x.beginPath();x.arc(0,0,rad,0,7);x.lineWidth=width;x.strokeStyle=color;x.stroke()};
+ const rub=x.createRadialGradient(0,0,rr,0,0,r);rub.addColorStop(0,'#050505');rub.addColorStop(.45,'#2b2b2b');rub.addColorStop(.8,'#181818');rub.addColorStop(1,'#080808');
+ ring(rr+t/2,t,rub);
+ ring(rr+t*.08,t*.16,'#030303');ring(rr+t*.28,t*.05,'#444');ring(r-t*.25,t*.05,'#3a3a3a');
+ x.setLineDash([r*.035,r*.035]);ring(r-t*.07,t*.14,'#000');x.setLineDash([]);
+}
+function draw(guides=true){
+ const w=cv.width,h=cv.height,d=G.drop*w/1200;
+ x.clearRect(0,0,w,h);
+ if(car){x.drawImage(car,0,0,w,h);
+  const cut=(W[0].y+W[1].y)/2*h,sy=car.height/h;
+  if(d){x.drawImage(car,0,0,car.width,cut*sy,0,d,w,cut);x.drawImage(car,0,cut*sy,car.width,(h-cut)*sy,0,cut+d,w,h-cut-d)}
+ }
+ W.forEach((o,i)=>{
+  const r=o.size/100*w,px=o.x*w,py=o.y*h,out=i?1:-1;
+  x.save();
+  if(view==='side'){
+   if(d>0){x.beginPath();x.arc(px,py+d,r*1.08,0,7);x.clip()}
+   const k=1+o.poke/600;
+   x.shadowColor='#000';x.shadowBlur=r*(.12+Math.max(0,o.poke)/200);
+   x.translate(px,py);x.scale(o.angle/100*k,Math.cos(o.camber*Math.PI/180)*k);face(r);
+   x.shadowBlur=0;
+   const sh=x.createLinearGradient(0,-r,0,0);sh.addColorStop(0,'rgba(0,0,0,'+Math.min(.8,Math.abs(o.camber)/18+Math.max(0,-o.poke)/45)+')');sh.addColorStop(1,'rgba(0,0,0,0)');
+   x.fillStyle=sh;x.beginPath();x.arc(0,0,r,0,7);x.fill();
+  }else{
+   const tw=r*.75*o.angle/100;
+   x.translate(px+out*o.poke*w/2400,py+r);x.rotate(out*o.camber*Math.PI/180);
+   x.fillStyle='#0c0c0c';x.beginPath();x.roundRect(-tw/2,-2*r,tw,2*r,tw*.22);x.fill();
+   x.strokeStyle='#333';x.lineWidth=tw*.06;for(const n of[-.2,0,.2]){x.beginPath();x.moveTo(n*tw,-1.92*r);x.lineTo(n*tw,-.08*r);x.stroke()}
+   x.fillStyle='#999';x.fillRect(out*tw/2-tw*.06,-1.65*r,tw*.12,1.3*r);
+  }
+  x.restore();
+  if(guides&&i===sel){x.strokeStyle='#00ff66';x.lineWidth=w/400;x.setLineDash([w/80,w/100]);x.strokeRect(px-r,py-r,2*r,2*r);x.setLineDash([])}
+ });
+}
+let drag=null;
+const pos=e=>{const b=cv.getBoundingClientRect();return[(e.clientX-b.left)/b.width,(e.clientY-b.top)/b.height]};
+function pick(i){sel=i;['w0','w1'].forEach((id,n)=>$(id).setAttribute('aria-pressed',n===i));syncs.forEach(f=>f());draw()}
+const start=e=>{const[a,b]=pos(e),dist=o=>Math.hypot(o.x-a,(o.y-b)*cv.height/cv.width);pick(dist(W[0])<dist(W[1])?0:1);drag=resize?[b,W[sel].size]:[W[sel].x-a,W[sel].y-b]};
+const move=e=>{if(!drag)return;const[a,b]=pos(e);if(resize){W[sel].size=Math.round(Math.min(25,Math.max(3,drag[1]+(drag[0]-b)*30))*10)/10;syncs.forEach(f=>f())}else{W[sel].x=a+drag[0];W[sel].y=b+drag[1]}draw()};
+const end=()=>drag=null;
+const touch=f=>e=>{e.preventDefault();f(e.touches[0])};
+cv.addEventListener('touchstart',touch(start),{passive:false});
+cv.addEventListener('touchmove',touch(move),{passive:false});
+cv.addEventListener('touchend',end);cv.addEventListener('touchcancel',end);
+cv.addEventListener('mousedown',start);window.addEventListener('mousemove',move);window.addEventListener('mouseup',end);
+$('w0').onclick=()=>pick(0);$('w1').onclick=()=>pick(1);
+for(const v of['side','front'])$(v).onclick=()=>{view=v;['side','front'].forEach(n=>$(n).setAttribute('aria-pressed',n===v));draw()};
+let dl=null;window.claude?.use?.('downloads').then(d=>dl=d).catch(()=>{});
+$('save').onclick=()=>{
+ if(!car){$('saveMsg').textContent='Add a car photo first.';return}
+ draw(false);const url=cv.toDataURL('image/png');
+ $('result').src=url;$('result').hidden=false;
+ $('saveMsg').textContent='Press and hold the picture below to save it to Photos.';
+ if(dl)cv.toBlob(b=>{dl.save({filename:'my-wheels.png',data:b}).catch(()=>{});draw()});else draw();
+};
+draw();
+</script></body></html>
